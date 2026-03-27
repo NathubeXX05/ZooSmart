@@ -1,0 +1,7 @@
+# Aucune dépendance externe requise.
+# ZooSmart utilise uniquement des modules inclus dans la bibliothèque standard Python :
+# - tkinter (interface graphique)
+# - sqlite3 (base de données)
+# - os, sys, subprocess, logging, webbrowser (utilitaires)
+
+# Python >= 3.10 requis

@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>ZooSmart - App 3D</title>
+    <style>
+        body { margin: 0; background: #0b1a0b; overflow: hidden; font-family: 'Outfit', sans-serif; color: #e0f2f1; }
+        
+        #hud { position: absolute; top: 20px; left: 20px; pointer-events: none; z-index: 10; }
+        
+        .panel { 
+            background: rgba(11, 26, 11, 0.82); 
+            backdrop-filter: blur(10px); 
+            border: 1px solid #4CAF50; 
+            padding: 20px; 
+            border-radius: 8px; 
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5); 
+            pointer-events: auto; 
+        }
+        
+        #details { 
+            position: absolute; bottom: 30px; right: 30px; 
+            width: 320px; opacity: 0; 
+            transition: all 0.3s ease; transform: translateY(20px); 
+        }
+        
+        #details.show { opacity: 1; transform: translateY(0); }
+        
+        #help { position: absolute; top: 20px; right: 20px; color: #a5d6a7; font-size: 13px; text-align: right; background: rgba(0,0,0,0.5); padding: 10px; border-radius: 6px; }
+        
+        h2 { margin: 0; color: #81C784; font-size: 22px; }
+        .info-txt { color: #C8E6C9; margin: 8px 0; font-size: 14px; border-left: 2px solid #4CAF50; padding-left: 12px; }
+    </style>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;600&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="hud">
+        <div class="panel">
+            <h2>Mode Parc 3D</h2>
+            <p style="font-size: 11px; margin: 5px 0; opacity: 0.7;">Vue Immersive</p>
+        </div>
+    </div>
+
+    <div id="help">
+        Clic gauche : Tourner (Tourner autour du zoo)<br>
+        Molette : Zoom<br>
+        Clic sur un animal : Voir ses infos et interactions
+    </div>
+
+    <div id="details" class="panel">
+        <h3 id="nom-animal" style="margin-top: 0; color: #81C784; font-size: 24px;">-</h3>
+        <p id="etat-sante" style="font-weight: bold; background: #333; padding: 5px; border-radius: 3px; display: inline-block;"></p>
+        <div class="info-txt" id="meta-info"></div>
+        <div id="notes-medicales" style="margin-top: 15px; color: #E8F5E9; font-size: 13px;"></div>
+    </div>
+
+    <!-- import map pour threejs -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+        import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+
+        let scene, camera, renderer, controls;
+        let animaux = [];
+        let animalSelectionne = null;
+        let indexSelection = -1;
+        let modeLibre = true;
+        let ring;
+        let particulesDeSoin = [];
+
+        const clock = new THREE.Clock();
+
+        // on map les especes avec leurs fichiers modeles
+        const modeles = {
+            'Lion': 'Lion', 
+            'Gorille': 'Mesh_Gorilla', 
+            'Éléphant': 'Elephant',
+            'Girafe': 'Giraffe', 
+            'Dauphin': 'Dolphin', 
+            'Tigre': 'Mesh_BengalTiger'
+        };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color('#87CEEB'); // ciel clair
+            scene.fog = new THREE.Fog('#87CEEB', 30, 450);
+
+            camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 2000);
+            camera.position.set(80, 60, 90);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.maxPolarAngle = Math.PI / 2 - 0.05; // pas sous le sol
+
+            // lumieres
+            const lumiereAmbiante = new THREE.AmbientLight(0xffffff, 1.0); 
+            scene.add(lumiereAmbiante);
+
+            const soleil = new THREE.DirectionalLight(0xfff4e0, 2.2);
+            soleil.position.set(120, 250, 100);
+            soleil.castShadow = true;
+            // configuration des ombres pour couvrir une grande zone
+            const d = 250;
+            soleil.shadow.camera.left = -d;
+            soleil.shadow.camera.right = d;
+            soleil.shadow.camera.top = d;
+            soleil.shadow.camera.bottom = -d;
+            soleil.shadow.mapSize.width = 2048;
+            soleil.shadow.mapSize.height = 2048;
+            scene.add(soleil);
+
+            // sol (herbe simple)
+            const sol = new THREE.Mesh(
+                new THREE.PlaneGeometry(1200, 1200),
+                new THREE.MeshStandardMaterial({ color: 0x3b6e31, roughness: 0.9 })
+            );
+            sol.rotation.x = -Math.PI / 2;
+            sol.receiveShadow = true;
+            scene.add(sol);
+
+            // generer la foret
+            for(let i=0; i<90; i++) {
+                ajouterArbre((Math.random()-0.5)*500, (Math.random()-0.5)*500);
+            }
+
+            // nuages
+            for(let k=0; k<25; k++) {
+                creerNuage((Math.random()-0.5)*700, 90 + Math.random()*60, (Math.random()-0.5)*700);
+            }
+
+            // anneau vert de selection
+            ring = new THREE.Mesh(
+                new THREE.RingGeometry(4.5, 5.5, 32),
+                new THREE.MeshBasicMaterial({ color: '#81C784', side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
+            );
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.y = 0.4;
+            ring.visible = false;
+            scene.add(ring);
+
+            creerEnclos(); // Générer les barrières des enclos
+
+            window.addEventListener('resize', onWindowResize, false);
+            
+            // interaction a la souris
+            window.addEventListener('click', onClick, false);
+
+            chargerBaseDeDonnees();
+            boucle();
+        }
+
+        function ajouterArbre(x, z) {
+            const arbre = new THREE.Group();
+            
+            // tronc
+            const tronc = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.7, 1.3, 7, 7),
+                new THREE.MeshStandardMaterial({ color: 0x4a2a00 })
+            );
+            tronc.position.y = 3.5;
+            tronc.castShadow = true;
+            arbre.add(tronc);
+
+            // feuilles (style un peu cartoon / low poly)
+            const matFeuilles = new THREE.MeshStandardMaterial({ color: 0x245c24 });
+            for(let j=0; j<3; j++) {
+                const feuillage = new THREE.Mesh(
+                    new THREE.ConeGeometry(5.5 - j, 7, 7),
+                    matFeuilles
+                );
+                feuillage.position.y = 7 + (j * 3.5);
+                feuillage.castShadow = true;
+                arbre.add(feuillage);
+            }
+
+            arbre.position.set(x, 0, z);
+            scene.add(arbre);
+        }
+
+        // Configuration des enclos par section
+        const cloisons = {
+            'Savane': { x: -100, z: -100, w: 180, d: 180, color: 0x8B4513 }, // Bois marron
+            'Primates': { x: 120, z: -80, w: 120, d: 120, color: 0x556B2F }, // Vert foncé
+            'Océanium': { x: -80, z: 120, w: 140, d: 140, color: 0x4682B4 }, // Bleu grisâtre
+            'default': { x: 100, z: 100, w: 100, d: 100, color: 0x808080 }
+        };
+
+        function creerEnclos() {
+            // Créer visuellement les barrières pour chaque enclos défini
+            for (const [nom, rect] of Object.entries(cloisons)) {
+                if(nom === 'default') continue;
+                
+                // Matériau pour les barrières
+                const matF = new THREE.MeshStandardMaterial({ color: rect.color });
+                const epaisseur = 2;
+                const hauteur = 12;
+                
+                // Mur Nord
+                const murN = new THREE.Mesh(new THREE.BoxGeometry(rect.w, hauteur, epaisseur), matF);
+                murN.position.set(rect.x, hauteur/2, rect.z - rect.d/2);
+                murN.castShadow = true;
+                scene.add(murN);
+                
+                // Mur Sud
+                const murS = new THREE.Mesh(new THREE.BoxGeometry(rect.w, hauteur, epaisseur), matF);
+                murS.position.set(rect.x, hauteur/2, rect.z + rect.d/2);
+                murS.castShadow = true;
+                scene.add(murS);
+                
+                // Mur Ouest
+                const murO = new THREE.Mesh(new THREE.BoxGeometry(epaisseur, hauteur, rect.d), matF);
+                murO.position.set(rect.x - rect.w/2, hauteur/2, rect.z);
+                murO.castShadow = true;
+                scene.add(murO);
+                
+                // Mur Est
+                const murE = new THREE.Mesh(new THREE.BoxGeometry(epaisseur, hauteur, rect.d), matF);
+                murE.position.set(rect.x + rect.w/2, hauteur/2, rect.z);
+                murE.castShadow = true;
+                scene.add(murE);
+            }
+        }
+
+        function creerNuage(x, y, z) {
+            const nuage = new THREE.Group();
+            const materiel = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.75 });
+            
+            // on groupe quelques spheres
+            for(let i=0; i<4; i++) {
+                const boule = new THREE.Mesh(new THREE.SphereGeometry(6 + Math.random()*6), materiel);
+                boule.position.set(i*6, Math.random()*3, Math.random()*3);
+                nuage.add(boule);
+            }
+            nuage.position.set(x, y, z);
+            scene.add(nuage);
+        }
+
+        async function chargerBaseDeDonnees() {
+            try {
+                const res = await fetch('/api/animals');
+                const liste = await res.json();
+                
+                liste.forEach(animalDonnees => {
+                    instancierAnimal(animalDonnees);
+                });
+            } catch (err) {
+                console.error("fetch erreur:", err);
+            }
+        }
+
+        function instancierAnimal(data) {
+            const fichierObj = modeles[data.species];
+            if (!fichierObj) return; // on ignore si on a pas de modele
+
+            const mtlL = new MTLLoader();
+            const objL = new OBJLoader();
+
+            mtlL.setPath('ui/').load(`${fichierObj}.mtl`, (mtls) => {
+                mtls.preload();
+                objL.setMaterials(mtls).setPath('ui/').load(`${fichierObj}.obj`, (objet3d) => {
+                    // on met les ombres
+                    objet3d.traverse(enfant => { 
+                        if (enfant.isMesh) { 
+                            enfant.castShadow = true; 
+                            enfant.receiveShadow = true; 
+                        } 
+                    });
+                    
+                    // ajustement echelle a vue d'oeil selon l'espece
+                    let sc = 0.35; // Taille générale augmentée (lion, tigre, etc.)
+                    if(fichierObj.includes('Elephant')) sc = 0.55; // Plus gros
+                    if(fichierObj.includes('Giraffe')) sc = 0.55; // Plus grand
+                    if(fichierObj.includes('Dolphin')) sc = 0.25; 
+                    if(fichierObj.includes('Gorilla')) sc = 0.025; // Modèle natif géant, on le réduit drastiquement
+                    
+                    objet3d.scale.set(sc, sc, sc);
+
+                    // on calcule la boite pour bien poser l'animal a terre parce que le gorille etait bugué
+                    const box = new THREE.Box3().setFromObject(objet3d);
+                    objet3d.position.y = -box.min.y;
+                    objet3d.position.x = 0; 
+                    objet3d.position.z = 0;
+
+                    // assigner les animaux à leur enclos selon data.section
+                    const enclosInfo = cloisons[data.section] || cloisons['default'];
+                    const startX = enclosInfo.x + (Math.random() - 0.5) * (enclosInfo.w - 30);
+                    const startZ = enclosInfo.z + (Math.random() - 0.5) * (enclosInfo.d - 30);
+
+                    const conteneur = new THREE.Group();
+                    conteneur.add(objet3d);
+                    conteneur.position.set(startX, 0, startZ);
+                    
+                    // on sauvegarde les data dedans pour les mettres a jour dans requestanimframe
+                    conteneur.userData = { 
+                        infos: data, 
+                        cibleX: startX,
+                        cibleZ: startZ, 
+                        tempsAvantChangement: Math.random() * 4,
+                        baseY: -box.min.y,
+                        limites: enclosInfo // info sur l'enclos pour l'empêcher de sortir
+                    };
+                    
+                    scene.add(conteneur);
+                    animaux.push(conteneur);
+                });
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function soignerAnimal() {
+            if(!animalSelectionne || animalSelectionne.userData.infos.status === 'SAIN') return;
+            
+            // Effet visuel majestueux : explosion de particules vertes "médicales"
+            for(let i=0; i<40; i++) {
+                const geom = new THREE.BoxGeometry(2.5, 2.5, 2.5);
+                const mat = new THREE.MeshBasicMaterial({ color: 0x4CAF50 });
+                const particule = new THREE.Mesh(geom, mat);
+                
+                // Position aléatoire à la base de l'animal
+                particule.position.copy(animalSelectionne.position);
+                particule.position.x += (Math.random() - 0.5) * 30;
+                particule.position.y += Math.random() * 15;
+                particule.position.z += (Math.random() - 0.5) * 30;
+                
+                scene.add(particule);
+                particulesDeSoin.push({
+                    mesh: particule,
+                    vie: 1.0,
+                    vitesseY: 15 + Math.random() * 20,
+                    rotation: (Math.random() - 0.5) * 10
+                });
+            }
+            
+            // Mise à jour magique des données
+            animalSelectionne.userData.infos.status = 'SAIN';
+            animalSelectionne.userData.infos.notes = "🩺 Traitement administré avec succès. L'animal a complètement récupéré !";
+            afficherInfos(animalSelectionne); // Re-render le panel UI
+        }
+
+        // Retrait des contrôles flèches de la caméra pour revenir au système d'origine
+
+        function afficherInfos(obj) {
+            const divDetails = document.getElementById('details');
+            if(obj.userData.infos) {
+                let d = obj.userData.infos;
+                document.getElementById('nom-animal').textContent = d.name;
+                document.getElementById('etat-sante').textContent = d.status;
+                
+                let col = '#4CAF50';
+                if(d.status !== 'SAIN') col = '#F44336';
+                
+                document.getElementById('etat-sante').style.background = col;
+                document.getElementById('meta-info').textContent = `${d.species} / Puce: ${d.id_puce}`;
+                
+                let notesHtml = d.notes;
+                
+                // Interface de mini-jeu/soin intégrée si malade
+                if(d.status !== 'SAIN') {
+                    // Injecter les données du protocole vétérinaire
+                    if(d.maladie_actuelle) {
+                        notesHtml += `<hr style="border:0; border-top:1px solid #4CAF50; opacity:0.3; margin: 10px 0;">`;
+                        notesHtml += `<span style="color:#FF5252; display:block; margin-bottom:5px;">⚠️ <b>Pathologie :</b> ${d.maladie_actuelle}</span>`;
+                        notesHtml += `<span style="color:#90CAF9; display:block; font-size:12px;">🩺 <b>Protocole :</b> ${d.recommandation_soin}</span>`;
+                        if(d.tutoriel_url) {
+                            notesHtml += `<a href="${d.tutoriel_url}" target="_blank" style="color:#FFF59D; text-decoration:underline; font-size:11px; display:block; margin-top:5px;">📚 Consulter l'encyclopédie vétérinaire (Merck/NCBI)</a>`;
+                        }
+                    }
+
+                    notesHtml += `<br><button id="btn-soin" style="width:100%; margin-top:12px; padding:10px; background:#4CAF50; color:white; border:none; border-radius:4px; font-weight:bold; cursor:pointer; font-size:13px; animation: pulse 1s infinite alternate;">✨ APPLIQUER LE PROTOCOLE (Espace)</button>`;
+                    notesHtml += `<style>@keyframes pulse { from { transform: scale(1); box-shadow: 0 0 5px #4CAF50;} to { transform: scale(1.05); box-shadow: 0 0 15px #4CAF50;} }</style>`;
+                }
+
+                document.getElementById('notes-medicales').innerHTML = notesHtml;
+
+                if(document.getElementById('btn-soin')) {
+                    document.getElementById('btn-soin').addEventListener('click', soignerAnimal);
+                }
+                
+                divDetails.classList.add('show');
+                ring.visible = true;
+            }
+        }
+
+        const ray = new THREE.Raycaster();
+        const souris = new THREE.Vector2();
+
+        function onClick(evt) {
+            // Ignorer si on clique sur l'interface (bouton de soin)
+            if(evt.target.tagName === 'BUTTON' || evt.target.closest('#details') || evt.target.closest('#hud')) return;
+
+            souris.x = (evt.clientX / window.innerWidth) * 2 - 1;
+            souris.y = -(evt.clientY / window.innerHeight) * 2 + 1;
+            
+            ray.setFromCamera(souris, camera);
+            const trouves = ray.intersectObjects(animaux, true);
+            const divDetails = document.getElementById('details');
+            
+            if(trouves.length > 0) {
+                let obj = trouves[0].object;
+                while(obj.parent && !obj.userData.infos) {
+                    obj = obj.parent;
+                }
+                
+                animalSelectionne = obj;
+                afficherInfos(animalSelectionne);
+            } else {
+                animalSelectionne = null;
+                divDetails.classList.remove('show');
+                ring.visible = false;
+            }
+        }
+
+        function boucle() {
+            const dt = clock.getDelta();
+            const tempsTotal = Date.now();
+            
+            animaux.forEach(groupe => {
+                let data = groupe.userData;
+                data.tempsAvantChangement -= dt;
+                
+                // choisir un nouveau point ou aller (tout en restant dans l'enclos)
+                if(data.tempsAvantChangement <= 0) {
+                    const maxOffsetX = (data.limites.w / 2) - 15;
+                    const maxOffsetZ = (data.limites.d / 2) - 15;
+                    data.cibleX = data.limites.x + (Math.random() - 0.5) * (maxOffsetX * 2);
+                    data.cibleZ = data.limites.z + (Math.random() - 0.5) * (maxOffsetZ * 2);
+                    data.tempsAvantChangement = 4 + Math.random() * 6;
+                }
+
+                // calculer s'il doit marcher
+                let dx = data.cibleX - groupe.position.x;
+                let dz = data.cibleZ - groupe.position.z;
+                let distance = Math.sqrt(dx*dx + dz*dz);
+                
+                if(distance > 2) {
+                    // pivoter le modele vers x/z
+                    let rotVue = Math.atan2(dx, dz);
+                    groupe.rotation.y = THREE.MathUtils.lerp(groupe.rotation.y, rotVue, 0.06);
+                    
+                    // avancer
+                    let vitesseAnim = 14 * dt;
+                    groupe.position.x += Math.sin(groupe.rotation.y) * vitesseAnim;
+                    groupe.position.z += Math.cos(groupe.rotation.y) * vitesseAnim;
+
+                    let modeleInterne = groupe.children[0];
+                    if(modeleInterne && data.baseY !== undefined) {
+                        // petit effet de saut en marchant basé sur le offset initial (fix glitch)
+                        modeleInterne.position.y = data.baseY + Math.abs(Math.sin(tempsTotal * 0.009)) * 1.8;
+                        modeleInterne.rotation.z = Math.sin(tempsTotal*0.012) * 0.06;
+                    }
+                } else {
+                    let modeleInterne = groupe.children[0];
+                    if(modeleInterne && data.baseY !== undefined) {
+                        // retour calme au sol quand on est a l'arret 
+                        modeleInterne.position.y = THREE.MathUtils.lerp(modeleInterne.position.y, data.baseY, 0.1);
+                        modeleInterne.rotation.z = THREE.MathUtils.lerp(modeleInterne.rotation.z, 0, 0.1);
+                    }
+                }
+            });
+
+            // Gérer les particules de soin
+            for(let i = particulesDeSoin.length - 1; i >= 0; i--) {
+                let p = particulesDeSoin[i];
+                p.vie -= dt;
+                
+                p.mesh.position.y += p.vitesseY * dt;
+                p.mesh.rotation.x += dt * p.rotation;
+                p.mesh.rotation.y += dt * p.rotation;
+                
+                // Rétrécissement progressif
+                let s = Math.max(0, p.vie);
+                p.mesh.scale.set(s, s, s);
+                
+                if(p.vie <= 0) {
+                    scene.remove(p.mesh);
+                    particulesDeSoin.splice(i, 1);
+                }
+            }
+
+            // Suivre l'animal selectionné avec le cercle par terre sans bouger la caméra
+            if(animalSelectionne) {
+                ring.position.x = animalSelectionne.position.x;
+                ring.position.z = animalSelectionne.position.z;
+                ring.scale.setScalar(1 + Math.sin(tempsTotal * 0.004) * 0.05);
+            }
+
+            controls.update(); // Toujours actif (rotation libre à la souris)
+
+            renderer.render(scene, camera);
+            
+            requestAnimationFrame(boucle);
+        }
+
+        // demarrage final
+        init();
+
+    </script>
+</body>
+</html>
